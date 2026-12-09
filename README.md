@@ -1,4 +1,4 @@
-# Fresh Call Hierarchy
+# Fresh Language Sidebar
 
 Open a C or C++ source file with clangd running in Fresh. Put the cursor on
 a function and run **Show Call Hierarchy** from the command palette
@@ -6,7 +6,7 @@ a function and run **Show Call Hierarchy** from the command palette
 command from another function to reuse the split, or press Esc or click
 **[Close]** to dismiss it.
 
-Load `call-hierarchy.ts` using **Load Plugin from Buffer** in Fresh. For
+Load `fresh-lang-sidebar.ts` using **Load Plugin from Buffer** in Fresh. For
 startup loading, put it in the Fresh config directory's `plugins/` folder.
 
 Use Up and Down to select a caller. Use Right and Left to expand or collapse
