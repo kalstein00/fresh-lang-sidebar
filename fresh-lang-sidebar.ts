@@ -19,12 +19,12 @@ type DirectionTree = {
     state: "idle" | "loading" | "ready" | "unsupported" | "failed";
     error?: string;
 };
-type CallSite = { uri: string; position: CallPosition };
-type SitePicker = { sites: CallSite[]; selected: number };
+type SourceLocation = { uri: string; position: CallPosition };
+type SitePicker = { sites: SourceLocation[]; selected: number };
 
 type Branch = {
     item: CallHierarchyItem;
-    sites: CallSite[];
+    sites: SourceLocation[];
     parent: Branch | null;
     depth: number;
     recursive: boolean;
@@ -40,7 +40,52 @@ type Panel = {
     picker: SitePicker | null;
 };
 
-function makeBranch(item: CallHierarchyItem, parent: Branch | null, sites: CallSite[] = []): Branch {
+type OutlineSymbol = {
+    name: string;
+    selectionRange: CallRange;
+    children?: OutlineSymbol[];
+};
+
+type FlatOutlineSymbol = {
+    name: string;
+    location: { uri: string; range: CallRange };
+};
+
+type OutlineRow = {
+    key: string;
+    name: string;
+    site: SourceLocation;
+    depth: number;
+    hasChildren: boolean;
+};
+
+type Outline = {
+    windowId: number;
+    bufferId: number;
+    treeKey: string;
+    path: string | null;
+    rows: OutlineRow[];
+    expanded: Set<string>;
+    selected: number;
+    status: string;
+};
+
+type SidebarView = "calls" | "outline";
+const sidebarViews = new Map<number, SidebarView>();
+const outlines = new Map<number, Outline>();
+
+function showSidebar(windowId: number, view: SidebarView, spec: WidgetSpec) {
+    const mounted = sidebarViews.has(windowId);
+    sidebarViews.set(windowId, view);
+    if (mounted) editor.updateFloatingWidget(windowId, spec);
+    else editor.mountSidebarSection(windowId, spec, "Language Sidebar", 14, { scope: { window: windowId } });
+}
+
+function markSelection(label: string, selected: boolean) {
+    return `${selected ? "▌" : " "} ${label}`;
+}
+
+function makeBranch(item: CallHierarchyItem, parent: Branch | null, sites: SourceLocation[] = []): Branch {
     const sameItem = (other: CallHierarchyItem) => {
         // Clangd serializes its stable SymbolID as 16 hex digits in data.
         // Other servers may use data for unrelated request context.
@@ -118,7 +163,8 @@ async function switchDirection(panel: Panel, direction: Direction) {
 }
 
 function panelIsVisible(panel: Panel) {
-    return panels.get(panel.windowId) === panel && editor.activeWindow() === panel.windowId;
+    return panels.get(panel.windowId) === panel && sidebarViews.get(panel.windowId) === "calls" &&
+        editor.activeWindow() === panel.windowId;
 }
 
 function branches(root: Branch): Branch[] {
@@ -152,7 +198,7 @@ function treeWidgetKey(panel: Panel) {
     return panel.picker && selected ? `sites-${branchKey(selected)}` : `calls-${panel.direction}`;
 }
 
-function render(panel: Panel, update: "mount" | "structure" | "selection" = "structure") {
+function render(panel: Panel, update: "structure" | "selection" = "structure") {
     const tree = currentTree(panel);
     const rows = branches(tree.root);
     const picker = panel.picker;
@@ -166,15 +212,14 @@ function render(panel: Panel, update: "mount" | "structure" | "selection" = "str
     const expanded = picker ? [] : rows.filter(branch => branch.expanded).map(branchKey);
     const selected = picker ? picker.selected : tree.selected ? rows.indexOf(tree.selected) : -1;
     if (picker) children.push(button("back", "Back"));
-    const markSelection = (label: string, index: number) => `${index === selected ? "▌" : " "} ${label}`;
     const nodes = picker
-        ? picker.sites.map((site, index) => ({ text: { text: markSelection(`${editor.pathBasename(editor.fileUriToPath(site.uri))}:${site.position.line + 1}:${site.position.character + 1}`, index) }, depth: 0, hasChildren: false }))
+        ? picker.sites.map((site, index) => ({ text: { text: markSelection(`${editor.pathBasename(editor.fileUriToPath(site.uri))}:${site.position.line + 1}:${site.position.character + 1}`, index === selected) }, depth: 0, hasChildren: false }))
         : rows.map((branch, index) => {
             const file = editor.pathBasename(editor.fileUriToPath(branch.item.uri));
             const suffix = branch.recursive ? " [recursive]" : "";
             const count = branch.sites.length > 1 ? ` (${branch.sites.length} sites)` : "";
             return {
-                text: { text: markSelection(`${branch.item.name}${count}${suffix}${file ? ` (${file})` : ""}`, index) },
+                text: { text: markSelection(`${branch.item.name}${count}${suffix}${file ? ` (${file})` : ""}`, index === selected) },
                 depth: branch.depth,
                 hasChildren: !branch.recursive && branch.children?.length !== 0,
             };
@@ -194,12 +239,7 @@ function render(panel: Panel, update: "mount" | "structure" | "selection" = "str
         children.push({ kind: "label", text: status, labelWidth: 0, wrap: true, elide: "none" });
     }
 
-    const spec: WidgetSpec = { kind: "col", children };
-    if (update === "mount") {
-        editor.mountSidebarSection(panel.windowId, spec, "Language Sidebar", 14, { scope: { window: panel.windowId } });
-    } else {
-        editor.updateFloatingWidget(panel.windowId, spec);
-    }
+    showSidebar(panel.windowId, "calls", { kind: "col", children });
     if (nodes.length > 0 && update !== "selection") {
         editor.widgetMutate(panel.windowId, { kind: "setExpandedKeys", widgetKey: treeKey, keys: expanded });
         editor.widgetMutate(panel.windowId, { kind: "setSelectedIndex", widgetKey: treeKey, index: selected });
@@ -221,49 +261,60 @@ async function expand(panel: Panel, branch: Branch) {
         if (branch.children.length === 0) branch.expanded = false;
     } catch (error) {
         branch.expanded = false;
-        if (activePanel() === panel && panel.direction === direction) editor.setStatus(`Call Hierarchy: ${String(error)}`);
+        if (panelIsVisible(panel) && panel.direction === direction) editor.setStatus(`Call Hierarchy: ${String(error)}`);
     } finally {
         pendingBranches.delete(branch);
         if (panelIsVisible(panel) && panel.direction === direction) render(panel);
     }
 }
 
-function activePanel() {
-    return panels.get(editor.activeWindow());
-}
+const pendingJumps = new WeakMap<Panel | Outline, symbol>();
 
-const pendingJumps = new WeakMap<Panel, symbol>();
-
-async function jump(panel: Panel, site: CallSite) {
+async function jumpToSite(
+    owner: Panel | Outline,
+    splitId: number,
+    site: SourceLocation,
+    isVisible: () => boolean,
+    messages: { view: string; unavailable: string },
+    beforeJump?: () => void,
+) {
     const token = Symbol();
-    pendingJumps.set(panel, token);
-    const current = () => pendingJumps.get(panel) === token && activePanel() === panel;
+    pendingJumps.set(owner, token);
+    const current = () => pendingJumps.get(owner) === token && isVisible();
     try {
         const path = editor.fileUriToPath(site.uri);
         const buffer = path ? editor.findBufferByPath(path) : 0;
         const text = path ? buffer ? await editor.getBufferText(buffer) : editor.readFile(path) : null;
         if (!current()) return;
-        const sourceSplit = editor.listSplits().find(split => split.splitId === panel.sourceSplitId);
+        const sourceSplit = editor.listSplits().find(split => split.splitId === splitId);
         let lineStart = 0;
         for (let line = 0; text && line < site.position.line; line++) {
             lineStart = text.indexOf("\n", lineStart) + 1;
             if (lineStart === 0) break;
         }
         if (text === null || !sourceSplit || (site.position.line > 0 && lineStart === 0)) {
-            editor.setStatus("Call Hierarchy: the call site is unavailable.");
+            editor.setStatus(messages.unavailable);
             return;
         }
 
         // Fresh takes UTF-8 byte offsets. LSP uses UTF-16 code units.
         const location = lineStart + site.position.character;
         const column = editor.utf8ByteLength(text.slice(lineStart, location)) + 1;
-        panel.picker = null;
-        render(panel);
-        editor.floatingPanelControl(panel.windowId, "blur", 0);
+        beforeJump?.();
+        editor.floatingPanelControl(owner.windowId, "blur", 0);
         editor.openFileInSplit(sourceSplit.splitId, path, site.position.line + 1, column);
     } catch (error) {
-        if (current()) editor.setStatus(`Call Hierarchy: ${String(error)}`);
+        if (current()) editor.setStatus(`${messages.view}: ${String(error)}`);
     }
+}
+
+function jump(panel: Panel, site: SourceLocation) {
+    return jumpToSite(panel, panel.sourceSplitId, site, () => panelIsVisible(panel), {
+        view: "Call Hierarchy", unavailable: "Call Hierarchy: the call site is unavailable.",
+    }, () => {
+        panel.picker = null;
+        render(panel);
+    });
 }
 
 async function openSelection(panel: Panel) {
@@ -288,16 +339,32 @@ const requests = new Map<number, symbol>();
 editor.on("active_window_changed", ({ active_id }) => {
     const panel = panels.get(active_id);
     if (panel && panelIsVisible(panel)) render(panel);
+    const outline = outlines.get(active_id);
+    if (outline && outlineIsVisible(outline) && outline.bufferId === editor.getActiveBufferId()) renderOutline(outline);
 });
 
+function forgetSidebar(windowId: number) {
+    requests.delete(windowId);
+    panels.delete(windowId);
+    outlines.delete(windowId);
+    sidebarViews.delete(windowId);
+}
+
+editor.on("window_closed", ({ id }) => forgetSidebar(id));
+
 editor.on("widget_event", async event => {
-    const panel = panels.get(event.panel_id);
-    if (!panel) return;
+    const windowId = event.panel_id;
+    if (!sidebarViews.has(windowId)) return;
     if (event.event_type === "cancel") {
-        requests.delete(panel.windowId);
-        panels.delete(panel.windowId);
+        forgetSidebar(windowId);
         return;
     }
+    if (sidebarViews.get(windowId) === "outline") {
+        await handleOutlineEvent(windowId, event);
+        return;
+    }
+    const panel = panels.get(windowId);
+    if (!panel) return;
     if (event.event_type === "blur") pendingJumps.delete(panel);
     if (event.event_type === "focus" && event.focus_key === `calls-${panel.direction}`) {
         const tree = currentTree(panel);
@@ -396,10 +463,9 @@ registerHandler("call_hierarchy_show", async () => {
         await loadTree(buffer.language, "incoming", trees.incoming);
         if (!isSourceCurrent()) return;
 
-        const mounted = panels.has(windowId);
         const panel: Panel = { windowId, sourceSplitId, language: buffer.language, direction: "incoming", trees, picker: null };
         panels.set(windowId, panel);
-        render(panel, mounted ? "structure" : "mount");
+        render(panel);
         editor.floatingPanelControl(windowId, "focus", 0);
         editor.widgetMutate(windowId, { kind: "setFocusKey", widgetKey: "calls-incoming" });
     } catch (error) {
@@ -413,3 +479,157 @@ editor.addMenuItem({
     action: "call_hierarchy_show",
     after: "command_palette",
 });
+
+function comparePositions(a: CallPosition, b: CallPosition) {
+    return a.line - b.line || a.character - b.character;
+}
+
+function outlineRows(symbols: (OutlineSymbol | FlatOutlineSymbol)[], uri: string): OutlineRow[] {
+    const rows: OutlineRow[] = [];
+    const flatParents: FlatOutlineSymbol[] = [];
+
+    function addSymbol(symbol: OutlineSymbol, depth: number) {
+        rows.push({
+            key: String(rows.length), name: symbol.name, site: { uri, position: symbol.selectionRange.start },
+            depth, hasChildren: !!symbol.children?.length,
+        });
+        symbol.children?.forEach(child => addSymbol(child, depth + 1));
+    }
+
+    for (const symbol of symbols) {
+        if (!("location" in symbol)) {
+            addSymbol(symbol, 0);
+            continue;
+        }
+
+        // Fresh 0.5.10 does not advertise hierarchical symbols. Clangd's
+        // flat response is in depth-first order and includes whole ranges.
+        const { start, end } = symbol.location.range;
+        while (flatParents.length) {
+            const parent = flatParents[flatParents.length - 1].location;
+            const startOrder = comparePositions(parent.range.start, start);
+            const endOrder = comparePositions(end, parent.range.end);
+            if (parent.uri === symbol.location.uri && startOrder <= 0 && endOrder <= 0 && (startOrder < 0 || endOrder < 0)) break;
+            flatParents.pop();
+        }
+        rows.push({
+            key: String(rows.length), name: symbol.name, site: { uri: symbol.location.uri, position: start },
+            depth: flatParents.length, hasChildren: false,
+        });
+        flatParents.push(symbol);
+    }
+
+    for (let index = 0; index + 1 < rows.length; index++) {
+        if (rows[index + 1].depth > rows[index].depth) rows[index].hasChildren = true;
+    }
+    return rows;
+}
+
+function outlineIsVisible(outline: Outline) {
+    return outlines.get(outline.windowId) === outline && sidebarViews.get(outline.windowId) === "outline" &&
+        editor.activeWindow() === outline.windowId;
+}
+
+let nextOutlineTree = 0;
+
+function renderOutline(outline: Outline, update: "structure" | "selection" = "structure") {
+    const children: WidgetSpec[] = [];
+    if (outline.path) children.push({
+        kind: "label", text: `Outline for ${editor.pathBasename(outline.path)}`, labelWidth: 0, wrap: false, elide: "tail",
+    });
+    if (outline.rows.length) {
+        children.push({
+            kind: "tree", key: outline.treeKey,
+            nodes: outline.rows.map((row, index) => ({
+                text: { text: markSelection(row.name, index === outline.selected) },
+                depth: row.depth, hasChildren: row.hasChildren,
+            })),
+            itemKeys: outline.rows.map(row => row.key), expandedKeys: [...outline.expanded], selectedIndex: outline.selected,
+            visibleRows: 12, checkable: false, itemHeight: 1, cardBorders: true, toggleOnClick: false, indentCols: 1,
+        });
+    } else {
+        children.push({ kind: "label", text: outline.status, labelWidth: 0, wrap: true, elide: "none" });
+    }
+    showSidebar(outline.windowId, "outline", { kind: "col", children });
+    if (outline.rows.length && update === "structure") {
+        editor.widgetMutate(outline.windowId, { kind: "setExpandedKeys", widgetKey: outline.treeKey, keys: [...outline.expanded] });
+        editor.widgetMutate(outline.windowId, { kind: "setSelectedIndex", widgetKey: outline.treeKey, index: outline.selected });
+    }
+}
+
+async function loadOutline(windowId: number, bufferId: number, focus: boolean) {
+    const buffer = editor.getBufferInfo(bufferId);
+    const path = buffer?.path ?? null;
+    const uri = path && editor.pathToFileUri(path);
+    const existing = outlines.get(windowId);
+    if (!focus && existing?.bufferId === bufferId && existing.path === path) return;
+    const supported = buffer?.language === "c" || buffer?.language === "cpp";
+    const outline: Outline = {
+        windowId, bufferId, path, treeKey: `outline-symbols-${++nextOutlineTree}`, rows: [], expanded: new Set(), selected: -1,
+        status: supported && uri ? "Loading document symbols…" : "Open a C or C++ source file to see its Outline.",
+    };
+    outlines.set(windowId, outline);
+    renderOutline(outline);
+    if (focus) editor.floatingPanelControl(windowId, "focus", 0);
+    if (!supported || !uri) return;
+
+    try {
+        const symbols = await editor.sendLspRequest(buffer.language, "textDocument/documentSymbol", {
+            textDocument: { uri },
+        }) as (OutlineSymbol | FlatOutlineSymbol)[] | null;
+        if (outlines.get(windowId) !== outline) return;
+        outline.rows = outlineRows(symbols ?? [], uri);
+        outline.selected = outline.rows.length ? 0 : -1;
+        outline.status = "No document symbols.";
+    } catch (error) {
+        if (outlines.get(windowId) !== outline) return;
+        outline.status = `Could not load document symbols: ${String(error)}`;
+    }
+
+    if (!outlineIsVisible(outline)) return;
+    renderOutline(outline);
+    if (outline.rows.length) editor.widgetMutate(windowId, { kind: "setFocusKey", widgetKey: outline.treeKey });
+}
+
+async function handleOutlineEvent(windowId: number, event: HookEventMap["widget_event"]) {
+    const outline = outlines.get(windowId);
+    if (!outline) return;
+    if (event.event_type === "blur") pendingJumps.delete(outline);
+    if (!outlineIsVisible(outline) || event.widget_key !== outline.treeKey) return;
+
+    const index = outline.rows.findIndex(row => row.key === event.payload.key);
+    if (index < 0) return;
+    const row = outline.rows[index];
+    if (event.event_type === "expand") {
+        pendingJumps.delete(outline);
+        if (event.payload.expanded === true) outline.expanded.add(row.key);
+        else {
+            outline.expanded.delete(row.key);
+            for (let child = index + 1; outline.rows[child]?.depth > row.depth; child++) {
+                if (child === outline.selected) outline.selected = index;
+            }
+        }
+        renderOutline(outline);
+    } else if (event.event_type === "select" || event.event_type === "activate") {
+        pendingJumps.delete(outline);
+        outline.selected = index;
+        renderOutline(outline, "selection");
+        if (event.event_type === "activate" || event.payload.via === "click") {
+            await jumpToSite(outline, editor.getActiveSplitId(), row.site, () => outlineIsVisible(outline), {
+                view: "Outline", unavailable: "Outline: the declaration is unavailable.",
+            });
+        }
+    }
+}
+
+editor.on("active_buffer_changed", ({ window_id, buffer_id }) => {
+    if (sidebarViews.get(window_id) === "outline") return loadOutline(window_id, buffer_id, false);
+});
+
+registerHandler("outline_show", () => {
+    const windowId = editor.activeWindow();
+    requests.delete(windowId);
+    return loadOutline(windowId, editor.getActiveBufferId(), true);
+});
+editor.registerCommand("Show Outline", "Show the current source file’s document symbols", "outline_show", null);
+editor.addMenuItem({ menu: "Go", label: "Show Outline", action: "outline_show", after: "call_hierarchy_show" });

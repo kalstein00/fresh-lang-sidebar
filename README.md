@@ -26,3 +26,9 @@ switch back to a supported direction.
 The native Fresh 0.5.10 terminal UI is the verified target for exact jumps.
 Its built-in web client can keep the previous cursor position when revisiting
 a file.
+
+Run **Show Outline** from the command palette or **Go** menu to browse
+the current file’s functions, types, and members in Language Sidebar.
+Use Up and Down to select a symbol, and Right or Left to expand or
+collapse its members. Press Enter or click the symbol to jump to its
+declaration. The Outline updates when you switch source files.
