@@ -23,8 +23,9 @@ browser open "${1:?Fresh web URL required}"
 browser set viewport 1280 840 >/dev/null
 expect_text 'graph.c'
 key Control+p
+browser wait --fn '!!document.querySelector(".ask-input")' --timeout 5000 >/dev/null
 browser keyboard type 'Show Call Hierarchy' >/dev/null
-expect_text 'Show Call Hierarchy'
+browser wait --fn 'document.querySelector(".ask-row.selected .ask-text")?.textContent === "Show Call Hierarchy"' --timeout 5000 >/dev/null
 key Enter
 expect_text '*Call Hierarchy*'
 key ArrowDown

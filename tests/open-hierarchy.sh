@@ -18,8 +18,9 @@ wait_panel() {
 }
 show_hierarchy() {
     browser press Control+p >/dev/null
+    browser wait --fn '!!document.querySelector(".ask-input")' --timeout 5000 >/dev/null
     browser keyboard type 'Show Call Hierarchy' >/dev/null
-    expect_text 'Show Call Hierarchy'
+    browser wait --fn 'document.querySelector(".ask-row.selected .ask-text")?.textContent === "Show Call Hierarchy"' --timeout 5000 >/dev/null
     browser press Enter >/dev/null
 }
 expect_panel_row() {

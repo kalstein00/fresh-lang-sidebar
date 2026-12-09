@@ -11,6 +11,14 @@ type CallHierarchyItem = {
 };
 
 type IncomingCall = { from: CallHierarchyItem; fromRanges: CallRange[] };
+type OutgoingCall = { to: CallHierarchyItem; fromRanges: CallRange[] };
+type Direction = "incoming" | "outgoing";
+type DirectionTree = {
+    root: Branch;
+    selected: Branch | null;
+    state: "idle" | "loading" | "ready" | "unsupported" | "failed";
+    error?: string;
+};
 type CallSite = { uri: string; position: CallPosition };
 type SitePicker = { sites: CallSite[]; selected: number };
 
@@ -29,8 +37,8 @@ type Panel = {
     windowId: number;
     sourceSplitId: number;
     language: string;
-    root: Branch;
-    selected: Branch | null;
+    direction: Direction;
+    trees: Record<Direction, DirectionTree>;
     picker: SitePicker | null;
 };
 
@@ -55,15 +63,69 @@ function makeBranch(item: CallHierarchyItem, parent: Branch | null, sites: CallS
     return { item, sites, parent, depth: parent ? parent.depth + 1 : -1, recursive, expanded: false };
 }
 
-async function incoming(language: string, branch: Branch): Promise<Branch[]> {
-    const calls = await editor.sendLspRequest(language, "callHierarchy/incomingCalls", {
+async function related(language: string, branch: Branch, direction: Direction): Promise<Branch[]> {
+    const result = await editor.sendLspRequest(language, `callHierarchy/${direction}Calls`, {
         item: branch.item,
-    }) as IncomingCall[] | null;
-    return (calls ?? []).map(({ from, fromRanges }) => {
-        const sites = fromRanges.map(({ start }) => ({ uri: from.uri, position: start }));
+    }) as (IncomingCall | OutgoingCall)[] | null;
+    return (result ?? []).map(call => {
+        const item = "from" in call ? call.from : call.to;
+        // Both directions report ranges in the caller, which is the
+        // expanded item for outgoing calls and the returned item for incoming.
+        const uri = "from" in call ? call.from.uri : branch.item.uri;
+        const sites = call.fromRanges.map(({ start }) => ({ uri, position: start }));
         sites.sort((a, b) => a.position.line - b.position.line || a.position.character - b.position.character);
-        return makeBranch(from, branch, sites);
+        return makeBranch(item, branch, sites);
     });
+}
+
+function makeTree(item: CallHierarchyItem): DirectionTree {
+    return { root: makeBranch(item, null), selected: null, state: "idle" };
+}
+
+async function loadTree(language: string, direction: Direction, tree: DirectionTree) {
+    tree.state = "loading";
+    try {
+        tree.root.children = await related(language, tree.root, direction);
+        tree.state = "ready";
+        delete tree.error;
+    } catch (error) {
+        const message = String(error);
+        // Fresh exposes an LSP error as text ending in "(code N)".
+        tree.state = /\(code -32601\)$/.test(message) ? "unsupported" : "failed";
+        tree.error = message;
+    }
+}
+
+function currentTree(panel: Panel) {
+    return panel.trees[panel.direction];
+}
+
+const directionLabels = { incoming: "Callers", outgoing: "Callees" } as const;
+const closeLabel = "[Close]";
+const controlsGap = "  ";
+
+function directionLabel(direction: Direction, current: Direction) {
+    const label = directionLabels[direction];
+    return direction === current ? `(${label})` : `[${label}]`;
+}
+
+async function switchDirection(panel: Panel, direction: Direction) {
+    if (panel.direction === direction && currentTree(panel).state !== "failed") return;
+    pendingJumps.delete(panel);
+    panel.direction = direction;
+    panel.picker = null;
+
+    const tree = currentTree(panel);
+    const pending = tree.state === "idle" || tree.state === "failed"
+        ? loadTree(panel.language, direction, tree) : null;
+    render(panel);
+    if (!pending) return;
+    await pending;
+    if (panelIsVisible(panel) && panel.direction === direction) render(panel);
+}
+
+function panelIsVisible(panel: Panel) {
+    return panels.get(panel.windowId) === panel && editor.activeWindow() === panel.windowId;
 }
 
 function visibleBranches(root: Branch): Branch[] {
@@ -77,8 +139,10 @@ function visibleBranches(root: Branch): Branch[] {
 }
 
 function render(panel: Panel) {
+    const tree = currentTree(panel);
+    const controls = [closeLabel, directionLabel("incoming", panel.direction), directionLabel("outgoing", panel.direction)].join(controlsGap);
     if (panel.picker) {
-        const lines = ["[Close]", `[Back] Call sites for ${panel.selected?.item.name}`];
+        const lines = [controls, `[Back] Call sites for ${tree.selected?.item.name}`];
         for (const [index, site] of panel.picker.sites.entries()) {
             const file = editor.pathBasename(editor.fileUriToPath(site.uri));
             lines.push(`${index === panel.picker.selected ? "*" : " "} ${file}:${site.position.line + 1}:${site.position.character + 1}`);
@@ -87,10 +151,11 @@ function render(panel: Panel) {
         editor.scrollBufferToLine(panel.bufferId, panel.picker.selected + 2);
         return;
     }
-    const rows = visibleBranches(panel.root);
-    const lines = ["[Close]", `Incoming calls for ${panel.root.item.name}`];
+    const rows = visibleBranches(tree.root);
+    const direction = panel.direction === "incoming" ? "Incoming" : "Outgoing";
+    const lines = [controls, `${direction} calls for ${tree.root.item.name}`];
     for (const branch of rows) {
-        const selected = branch === panel.selected ? "*" : " ";
+        const selected = branch === tree.selected ? "*" : " ";
         const arrow = branch.recursive || branch.children?.length === 0
             ? " " : branch.expanded ? branch.children ? "v" : "~" : ">";
         const file = editor.pathBasename(editor.fileUriToPath(branch.item.uri));
@@ -98,9 +163,12 @@ function render(panel: Panel) {
         const count = branch.sites.length > 1 ? ` (${branch.sites.length} sites)` : "";
         lines.push(`${selected} ${"  ".repeat(branch.depth)}${arrow} ${label}${count}${branch.recursive ? " [recursive]" : ""}`);
     }
-    if (rows.length === 0) lines.push("No incoming calls.");
+    if (tree.state === "unsupported") lines.push(`${direction} calls are not supported by the language server.`);
+    else if (tree.state === "failed") lines.push(`Could not load ${panel.direction} calls: ${tree.error}`);
+    else if (tree.state === "loading") lines.push(`Loading ${panel.direction} calls…`);
+    else if (rows.length === 0) lines.push(`No ${panel.direction} calls.`);
     editor.setVirtualBufferContent(panel.bufferId, [{ text: lines.join("\n") + "\n" }]);
-    const selectedRow = panel.selected ? rows.indexOf(panel.selected) + 2 : 0;
+    const selectedRow = tree.selected ? rows.indexOf(tree.selected) + 2 : 0;
     editor.scrollBufferToLine(panel.bufferId, selectedRow);
 }
 
@@ -108,20 +176,21 @@ const pendingBranches = new WeakSet<Branch>();
 
 async function expand(panel: Panel, branch: Branch) {
     if (branch.recursive || branch.expanded || branch.children?.length === 0) return;
+    const direction = panel.direction;
     branch.expanded = true;
     render(panel);
     if (branch.children || pendingBranches.has(branch)) return;
 
     pendingBranches.add(branch);
     try {
-        branch.children = await incoming(panel.language, branch);
+        branch.children = await related(panel.language, branch, direction);
         if (branch.children.length === 0) branch.expanded = false;
     } catch (error) {
         branch.expanded = false;
-        if (activePanel() === panel) editor.setStatus(`Call Hierarchy: ${String(error)}`);
+        if (activePanel() === panel && panel.direction === direction) editor.setStatus(`Call Hierarchy: ${String(error)}`);
     } finally {
         pendingBranches.delete(branch);
-        if (panels.get(panel.windowId) === panel) render(panel);
+        if (panelIsVisible(panel) && panel.direction === direction) render(panel);
     }
 }
 
@@ -168,7 +237,7 @@ async function openSelection(panel: Panel) {
         await jump(panel, panel.picker.sites[panel.picker.selected]);
         return;
     }
-    const sites = panel.selected?.sites;
+    const sites = currentTree(panel).selected?.sites;
     if (!sites?.length) return;
     if (sites.length === 1) {
         await jump(panel, sites[0]);
@@ -187,15 +256,16 @@ function select(offset: number) {
         render(panel);
         return;
     }
-    const rows = visibleBranches(panel.root);
-    const index = panel.selected ? rows.indexOf(panel.selected) + offset : offset > 0 ? 0 : rows.length - 1;
-    panel.selected = rows[Math.max(0, Math.min(rows.length - 1, index))] ?? null;
+    const tree = currentTree(panel);
+    const rows = visibleBranches(tree.root);
+    const index = tree.selected ? rows.indexOf(tree.selected) + offset : offset > 0 ? 0 : rows.length - 1;
+    tree.selected = rows[Math.max(0, Math.min(rows.length - 1, index))] ?? null;
     render(panel);
 }
 
 function collapse(panel: Panel, branch: Branch) {
     branch.expanded = false;
-    panel.selected = branch;
+    currentTree(panel).selected = branch;
     render(panel);
 }
 
@@ -224,15 +294,18 @@ registerHandler("call_hierarchy_open_location", async () => {
 });
 registerHandler("call_hierarchy_expand", async () => {
     const panel = activePanel();
-    if (panel?.selected && !panel.picker) {
-        pendingJumps.delete(panel);
-        await expand(panel, panel.selected);
-    }
+    if (!panel || panel.picker) return;
+    const branch = currentTree(panel).selected;
+    if (!branch) return;
+    pendingJumps.delete(panel);
+    await expand(panel, branch);
 });
 registerHandler("call_hierarchy_collapse", () => {
     const panel = activePanel();
-    const branch = panel?.selected;
-    if (!panel || !branch) return;
+    if (!panel) return;
+    const tree = currentTree(panel);
+    const branch = tree.selected;
+    if (!branch) return;
     pendingJumps.delete(panel);
     if (panel.picker) {
         panel.picker = null;
@@ -241,12 +314,17 @@ registerHandler("call_hierarchy_collapse", () => {
     }
     if (branch.expanded) {
         collapse(panel, branch);
-    } else if (branch.parent && branch.parent !== panel.root) {
-        panel.selected = branch.parent;
+    } else if (branch.parent && branch.parent !== tree.root) {
+        tree.selected = branch.parent;
         render(panel);
     }
 });
+registerHandler("call_hierarchy_switch_direction", async () => {
+    const panel = activePanel();
+    if (panel) await switchDirection(panel, panel.direction === "incoming" ? "outgoing" : "incoming");
+});
 editor.defineMode(mode, [
+    ["Tab", "call_hierarchy_switch_direction"],
     ["Escape", "call_hierarchy_close"], ["Enter", "call_hierarchy_open_location"],
     ["Up", "call_hierarchy_up"], ["Down", "call_hierarchy_down"],
     ["Right", "call_hierarchy_expand"], ["Left", "call_hierarchy_collapse"],
@@ -257,8 +335,15 @@ registerHandler("call_hierarchy_click", async (event: MouseClickHookArgs) => {
     if (!panel || event.buffer_id !== panel.bufferId || event.button !== "left" ||
         event.buffer_row === null || event.buffer_col === null) return;
     pendingJumps.delete(panel);
-    if (event.buffer_row === 0 && event.buffer_col < 7) {
-        closePanel(panel.bufferId);
+    if (event.buffer_row === 0) {
+        const column = event.buffer_col;
+        const incomingStart = closeLabel.length + controlsGap.length;
+        const incomingEnd = incomingStart + directionLabel("incoming", panel.direction).length;
+        const outgoingStart = incomingEnd + controlsGap.length;
+        const outgoingEnd = outgoingStart + directionLabel("outgoing", panel.direction).length;
+        if (column < closeLabel.length) closePanel(panel.bufferId);
+        else if (column >= incomingStart && column < incomingEnd) await switchDirection(panel, "incoming");
+        else if (column >= outgoingStart && column < outgoingEnd) await switchDirection(panel, "outgoing");
         return;
     }
     if (panel.picker) {
@@ -271,9 +356,9 @@ registerHandler("call_hierarchy_click", async (event: MouseClickHookArgs) => {
         }
         return;
     }
-    const branch = visibleBranches(panel.root)[event.buffer_row - 2];
+    const branch = visibleBranches(currentTree(panel).root)[event.buffer_row - 2];
     if (!branch) return;
-    panel.selected = branch;
+    currentTree(panel).selected = branch;
     render(panel);
     const arrowColumn = 2 + branch.depth * 2;
     if (event.buffer_col === arrowColumn) {
@@ -297,6 +382,12 @@ registerHandler("call_hierarchy_closed", (event: { buffer_id: number; window_id:
     }
 });
 editor.on("buffer_closed", "call_hierarchy_closed");
+
+registerHandler("call_hierarchy_window_changed", (event: { active_id: number }) => {
+    const panel = panels.get(event.active_id);
+    if (panel && panelIsVisible(panel)) render(panel);
+});
+editor.on("active_window_changed", "call_hierarchy_window_changed");
 
 registerHandler("call_hierarchy_show", async () => {
     const windowId = editor.activeWindow();
@@ -333,8 +424,8 @@ registerHandler("call_hierarchy_show", async () => {
             return;
         }
 
-        const rootBranch = makeBranch(root, null);
-        rootBranch.children = await incoming(buffer.language, rootBranch);
+        const trees = { incoming: makeTree(root), outgoing: makeTree(root) };
+        await loadTree(buffer.language, "incoming", trees.incoming);
         if (!isSourceCurrent()) return;
 
         let panel = panels.get(windowId);
@@ -356,10 +447,10 @@ registerHandler("call_hierarchy_show", async () => {
             }
             panel = {
                 bufferId: created.bufferId, splitId: created.splitId,
-                windowId, sourceSplitId, language: buffer.language, root: rootBranch, selected: null, picker: null,
+                windowId, sourceSplitId, language: buffer.language, direction: "incoming", trees, picker: null,
             };
         }
-        panel = { ...panel, sourceSplitId, language: buffer.language, root: rootBranch, selected: null, picker: null };
+        panel = { ...panel, sourceSplitId, language: buffer.language, direction: "incoming", trees, picker: null };
         panels.set(windowId, panel);
         editor.setSplitBuffer(panel.splitId, panel.bufferId);
         render(panel);
@@ -368,4 +459,10 @@ registerHandler("call_hierarchy_show", async () => {
         if (isSourceCurrent()) editor.setStatus(`Call Hierarchy: ${String(error)}`);
     }
 });
-editor.registerCommand("Show Call Hierarchy", "Show callers of the function at the cursor", "call_hierarchy_show", null);
+editor.registerCommand("Show Call Hierarchy", "Show callers and callees of the function at the cursor", "call_hierarchy_show", null);
+editor.addMenuItem({
+    menu: "Go",
+    label: "Show Call Hierarchy",
+    action: "call_hierarchy_show",
+    after: "command_palette",
+});
