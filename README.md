@@ -8,3 +8,7 @@ command from another function to reuse the split, or press Esc or click
 
 Load `call-hierarchy.ts` using **Load Plugin from Buffer** in Fresh. For
 startup loading, put it in the Fresh config directory's `plugins/` folder.
+
+Use Up and Down to select a caller. Use Right and Left to expand or collapse
+it, or click the arrow beside its name. A row marked **[recursive]** repeats
+a function already on that branch. Other branches can still be expanded.
