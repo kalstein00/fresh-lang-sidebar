@@ -2,9 +2,9 @@
 
 Open a C or C++ source file with clangd running in Fresh. Put the cursor on
 a function and run **Show Call Hierarchy** from the command palette
-(`Ctrl+P`) or the **Go** menu. Fresh opens a split showing who calls that function. Run the
-command from another function to reuse the split, or press Esc or click
-**[Close]** to dismiss it.
+(`Ctrl+P`) or the **Go** menu. Fresh opens **Language Sidebar** below the file explorer. Run the
+command from another function to reuse the section. Press Esc to return
+to the editor or click the section’s **×** to close it.
 
 Load `fresh-lang-sidebar.ts` using **Load Plugin from Buffer** in Fresh. For
 startup loading, put it in the Fresh config directory's `plugins/` folder.
@@ -18,8 +18,8 @@ site. When a row has several sites, choose a file and line number using the
 arrow keys and Enter or click the location. The tree keeps its selection
 and expanded branches while you read the source.
 
-Press Tab or click **Callers** or **Callees** in the panel to switch
-direction. Each direction remembers its own selection and expanded branches.
+Click **Callers** or **Callees**, or focus the button with Tab and press
+Enter, to switch direction. Each direction remembers its own selection and expanded branches.
 A direction the server does not support shows a message, and you can still
 switch back to a supported direction.
 

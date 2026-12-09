@@ -32,8 +32,6 @@ type Branch = {
     children?: Branch[];
 };
 type Panel = {
-    bufferId: number;
-    splitId: number;
     windowId: number;
     sourceSplitId: number;
     language: string;
@@ -86,6 +84,7 @@ async function loadTree(language: string, direction: Direction, tree: DirectionT
     tree.state = "loading";
     try {
         tree.root.children = await related(language, tree.root, direction);
+        tree.selected = tree.root.children[0] ?? null;
         tree.state = "ready";
         delete tree.error;
     } catch (error) {
@@ -100,15 +99,6 @@ function currentTree(panel: Panel) {
     return panel.trees[panel.direction];
 }
 
-const directionLabels = { incoming: "Callers", outgoing: "Callees" } as const;
-const closeLabel = "[Close]";
-const controlsGap = "  ";
-
-function directionLabel(direction: Direction, current: Direction) {
-    const label = directionLabels[direction];
-    return direction === current ? `(${label})` : `[${label}]`;
-}
-
 async function switchDirection(panel: Panel, direction: Direction) {
     if (panel.direction === direction && currentTree(panel).state !== "failed") return;
     pendingJumps.delete(panel);
@@ -119,57 +109,101 @@ async function switchDirection(panel: Panel, direction: Direction) {
     const pending = tree.state === "idle" || tree.state === "failed"
         ? loadTree(panel.language, direction, tree) : null;
     render(panel);
-    if (!pending) return;
-    await pending;
-    if (panelIsVisible(panel) && panel.direction === direction) render(panel);
+    if (pending) await pending;
+    if (!panelIsVisible(panel) || panel.direction !== direction) return;
+    if (pending) render(panel);
+    if (tree.root.children?.length) {
+        editor.widgetMutate(panel.windowId, { kind: "setFocusKey", widgetKey: `calls-${direction}` });
+    }
 }
 
 function panelIsVisible(panel: Panel) {
     return panels.get(panel.windowId) === panel && editor.activeWindow() === panel.windowId;
 }
 
-function visibleBranches(root: Branch): Branch[] {
+function branches(root: Branch): Branch[] {
     const rows: Branch[] = [];
     function visit(branch: Branch) {
         rows.push(branch);
-        if (branch.expanded) branch.children?.forEach(visit);
+        branch.children?.forEach(visit);
     }
     root.children?.forEach(visit);
     return rows;
 }
 
-function render(panel: Panel) {
+const branchKeys = new WeakMap<Branch, string>();
+let nextBranchKey = 0;
+function branchKey(branch: Branch) {
+    let key = branchKeys.get(branch);
+    if (!key) {
+        key = String(++nextBranchKey);
+        branchKeys.set(branch, key);
+    }
+    return key;
+}
+
+function button(key: string, label: string): WidgetSpec {
+    return { kind: "button", key, label, focused: false, intent: "normal", disabled: false,
+        focusable: true, bare: false, fullWidth: false };
+}
+
+function treeWidgetKey(panel: Panel) {
+    const selected = currentTree(panel).selected;
+    return panel.picker && selected ? `sites-${branchKey(selected)}` : `calls-${panel.direction}`;
+}
+
+function render(panel: Panel, update: "mount" | "structure" | "selection" = "structure") {
     const tree = currentTree(panel);
-    const controls = [closeLabel, directionLabel("incoming", panel.direction), directionLabel("outgoing", panel.direction)].join(controlsGap);
-    if (panel.picker) {
-        const lines = [controls, `[Back] Call sites for ${tree.selected?.item.name}`];
-        for (const [index, site] of panel.picker.sites.entries()) {
-            const file = editor.pathBasename(editor.fileUriToPath(site.uri));
-            lines.push(`${index === panel.picker.selected ? "*" : " "} ${file}:${site.position.line + 1}:${site.position.character + 1}`);
-        }
-        editor.setVirtualBufferContent(panel.bufferId, [{ text: lines.join("\n") + "\n" }]);
-        editor.scrollBufferToLine(panel.bufferId, panel.picker.selected + 2);
-        return;
-    }
-    const rows = visibleBranches(tree.root);
+    const rows = branches(tree.root);
+    const picker = panel.picker;
     const direction = panel.direction === "incoming" ? "Incoming" : "Outgoing";
-    const lines = [controls, `${direction} calls for ${tree.root.item.name}`];
-    for (const branch of rows) {
-        const selected = branch === tree.selected ? "*" : " ";
-        const arrow = branch.recursive || branch.children?.length === 0
-            ? " " : branch.expanded ? branch.children ? "v" : "~" : ">";
-        const file = editor.pathBasename(editor.fileUriToPath(branch.item.uri));
-        const label = file ? `${branch.item.name} (${file})` : branch.item.name;
-        const count = branch.sites.length > 1 ? ` (${branch.sites.length} sites)` : "";
-        lines.push(`${selected} ${"  ".repeat(branch.depth)}${arrow} ${label}${count}${branch.recursive ? " [recursive]" : ""}`);
+    const caption = picker ? `Call sites for ${tree.selected?.item.name}` : `${direction} calls for ${tree.root.item.name}`;
+    const children: WidgetSpec[] = [
+        { kind: "row", wrap: true, justifyEnd: false, children: [button("incoming", "Callers"), button("outgoing", "Callees")] },
+        { kind: "label", text: caption, labelWidth: 0, wrap: false, elide: "tail" },
+    ];
+    const treeKey = treeWidgetKey(panel);
+    const expanded = picker ? [] : rows.filter(branch => branch.expanded).map(branchKey);
+    const selected = picker ? picker.selected : tree.selected ? rows.indexOf(tree.selected) : -1;
+    if (picker) children.push(button("back", "Back"));
+    const markSelection = (label: string, index: number) => `${index === selected ? "▌" : " "} ${label}`;
+    const nodes = picker
+        ? picker.sites.map((site, index) => ({ text: { text: markSelection(`${editor.pathBasename(editor.fileUriToPath(site.uri))}:${site.position.line + 1}:${site.position.character + 1}`, index) }, depth: 0, hasChildren: false }))
+        : rows.map((branch, index) => {
+            const file = editor.pathBasename(editor.fileUriToPath(branch.item.uri));
+            const suffix = branch.recursive ? " [recursive]" : "";
+            const count = branch.sites.length > 1 ? ` (${branch.sites.length} sites)` : "";
+            return {
+                text: { text: markSelection(`${branch.item.name}${count}${suffix}${file ? ` (${file})` : ""}`, index) },
+                depth: branch.depth,
+                hasChildren: !branch.recursive && branch.children?.length !== 0,
+            };
+        });
+    if (nodes.length > 0) {
+        children.push({
+            kind: "tree", key: treeKey, nodes, itemKeys: picker ? nodes.map((_, index) => String(index)) : rows.map(branchKey),
+            visibleRows: picker ? 10 : 11, selectedIndex: selected, expandedKeys: expanded, checkable: false, itemHeight: 1,
+            // Single-line nodes in this renderer remain clickable when selected on Fresh 0.5.10.
+            cardBorders: true, toggleOnClick: false, indentCols: 1,
+        });
+    } else {
+        const status = tree.state === "unsupported" ? `${direction} calls are not supported.`
+            : tree.state === "failed" ? `Could not load ${panel.direction} calls: ${tree.error}`
+            : tree.state === "loading" ? `Loading ${panel.direction} calls…`
+            : `No ${panel.direction} calls.`;
+        children.push({ kind: "label", text: status, labelWidth: 0, wrap: true, elide: "none" });
     }
-    if (tree.state === "unsupported") lines.push(`${direction} calls are not supported by the language server.`);
-    else if (tree.state === "failed") lines.push(`Could not load ${panel.direction} calls: ${tree.error}`);
-    else if (tree.state === "loading") lines.push(`Loading ${panel.direction} calls…`);
-    else if (rows.length === 0) lines.push(`No ${panel.direction} calls.`);
-    editor.setVirtualBufferContent(panel.bufferId, [{ text: lines.join("\n") + "\n" }]);
-    const selectedRow = tree.selected ? rows.indexOf(tree.selected) + 2 : 0;
-    editor.scrollBufferToLine(panel.bufferId, selectedRow);
+
+    const spec: WidgetSpec = { kind: "col", children };
+    if (update === "mount") {
+        editor.mountSidebarSection(panel.windowId, spec, "Language Sidebar", 14, { scope: { window: panel.windowId } });
+    } else {
+        editor.updateFloatingWidget(panel.windowId, spec);
+    }
+    if (nodes.length > 0 && update !== "selection") {
+        editor.widgetMutate(panel.windowId, { kind: "setExpandedKeys", widgetKey: treeKey, keys: expanded });
+        editor.widgetMutate(panel.windowId, { kind: "setSelectedIndex", widgetKey: treeKey, index: selected });
+    }
 }
 
 const pendingBranches = new WeakSet<Branch>();
@@ -195,8 +229,7 @@ async function expand(panel: Panel, branch: Branch) {
 }
 
 function activePanel() {
-    const panel = panels.get(editor.activeWindow());
-    return panel?.bufferId === editor.getActiveBufferId() ? panel : undefined;
+    return panels.get(editor.activeWindow());
 }
 
 const pendingJumps = new WeakMap<Panel, symbol>();
@@ -226,6 +259,7 @@ async function jump(panel: Panel, site: CallSite) {
         const column = editor.utf8ByteLength(text.slice(lineStart, location)) + 1;
         panel.picker = null;
         render(panel);
+        editor.floatingPanelControl(panel.windowId, "blur", 0);
         editor.openFileInSplit(sourceSplit.splitId, path, site.position.line + 1, column);
     } catch (error) {
         if (current()) editor.setStatus(`Call Hierarchy: ${String(error)}`);
@@ -244,150 +278,84 @@ async function openSelection(panel: Panel) {
     } else {
         panel.picker = { sites, selected: 0 };
         render(panel);
+        editor.widgetMutate(panel.windowId, { kind: "setFocusKey", widgetKey: treeWidgetKey(panel) });
     }
 }
 
-function select(offset: number) {
-    const panel = activePanel();
-    if (!panel) return;
-    pendingJumps.delete(panel);
-    if (panel.picker) {
-        panel.picker.selected = Math.max(0, Math.min(panel.picker.sites.length - 1, panel.picker.selected + offset));
-        render(panel);
-        return;
-    }
-    const tree = currentTree(panel);
-    const rows = visibleBranches(tree.root);
-    const index = tree.selected ? rows.indexOf(tree.selected) + offset : offset > 0 ? 0 : rows.length - 1;
-    tree.selected = rows[Math.max(0, Math.min(rows.length - 1, index))] ?? null;
-    render(panel);
-}
-
-function collapse(panel: Panel, branch: Branch) {
-    branch.expanded = false;
-    currentTree(panel).selected = branch;
-    render(panel);
-}
-
-const panelName = "*Call Hierarchy*";
-const mode = "call-hierarchy";
 const panels = new Map<number, Panel>();
 const requests = new Map<number, symbol>();
 
-function closePanel(bufferId: number) {
-    for (const [windowId, panel] of panels) {
-        if (panel.bufferId === bufferId) {
-            requests.delete(windowId);
-            editor.closeBuffer(bufferId);
-            editor.closeSplit(panel.splitId);
-            return;
-        }
-    }
-}
-
-registerHandler("call_hierarchy_close", () => closePanel(editor.getActiveBufferId()));
-registerHandler("call_hierarchy_up", () => select(-1));
-registerHandler("call_hierarchy_down", () => select(1));
-registerHandler("call_hierarchy_open_location", async () => {
-    const panel = activePanel();
-    if (panel) await openSelection(panel);
-});
-registerHandler("call_hierarchy_expand", async () => {
-    const panel = activePanel();
-    if (!panel || panel.picker) return;
-    const branch = currentTree(panel).selected;
-    if (!branch) return;
-    pendingJumps.delete(panel);
-    await expand(panel, branch);
-});
-registerHandler("call_hierarchy_collapse", () => {
-    const panel = activePanel();
-    if (!panel) return;
-    const tree = currentTree(panel);
-    const branch = tree.selected;
-    if (!branch) return;
-    pendingJumps.delete(panel);
-    if (panel.picker) {
-        panel.picker = null;
-        render(panel);
-        return;
-    }
-    if (branch.expanded) {
-        collapse(panel, branch);
-    } else if (branch.parent && branch.parent !== tree.root) {
-        tree.selected = branch.parent;
-        render(panel);
-    }
-});
-registerHandler("call_hierarchy_switch_direction", async () => {
-    const panel = activePanel();
-    if (panel) await switchDirection(panel, panel.direction === "incoming" ? "outgoing" : "incoming");
-});
-editor.defineMode(mode, [
-    ["Tab", "call_hierarchy_switch_direction"],
-    ["Escape", "call_hierarchy_close"], ["Enter", "call_hierarchy_open_location"],
-    ["Up", "call_hierarchy_up"], ["Down", "call_hierarchy_down"],
-    ["Right", "call_hierarchy_expand"], ["Left", "call_hierarchy_collapse"],
-], true);
-
-registerHandler("call_hierarchy_click", async (event: MouseClickHookArgs) => {
-    const panel = panels.get(editor.activeWindow());
-    if (!panel || event.buffer_id !== panel.bufferId || event.button !== "left" ||
-        event.buffer_row === null || event.buffer_col === null) return;
-    pendingJumps.delete(panel);
-    if (event.buffer_row === 0) {
-        const column = event.buffer_col;
-        const incomingStart = closeLabel.length + controlsGap.length;
-        const incomingEnd = incomingStart + directionLabel("incoming", panel.direction).length;
-        const outgoingStart = incomingEnd + controlsGap.length;
-        const outgoingEnd = outgoingStart + directionLabel("outgoing", panel.direction).length;
-        if (column < closeLabel.length) closePanel(panel.bufferId);
-        else if (column >= incomingStart && column < incomingEnd) await switchDirection(panel, "incoming");
-        else if (column >= outgoingStart && column < outgoingEnd) await switchDirection(panel, "outgoing");
-        return;
-    }
-    if (panel.picker) {
-        if (event.buffer_row === 1 && event.buffer_col < 6) {
-            panel.picker = null;
-            render(panel);
-        } else {
-            const site = panel.picker.sites[event.buffer_row - 2];
-            if (site) await jump(panel, site);
-        }
-        return;
-    }
-    const branch = visibleBranches(currentTree(panel).root)[event.buffer_row - 2];
-    if (!branch) return;
-    currentTree(panel).selected = branch;
-    render(panel);
-    const arrowColumn = 2 + branch.depth * 2;
-    if (event.buffer_col === arrowColumn) {
-        if (branch.expanded) collapse(panel, branch);
-        else await expand(panel, branch);
-    } else {
-        const nameColumn = arrowColumn + 2;
-        if (event.buffer_col >= nameColumn && event.buffer_col < nameColumn + editor.utf8ByteLength(branch.item.name)) {
-            await openSelection(panel);
-        }
-    }
-});
-editor.on("mouse_click", "call_hierarchy_click");
-
-registerHandler("call_hierarchy_closed", (event: { buffer_id: number; window_id: number }) => {
-    for (const [windowId, panel] of panels) {
-        if (panel.bufferId === event.buffer_id) {
-            panels.delete(windowId);
-            requests.delete(windowId);
-        }
-    }
-});
-editor.on("buffer_closed", "call_hierarchy_closed");
-
-registerHandler("call_hierarchy_window_changed", (event: { active_id: number }) => {
-    const panel = panels.get(event.active_id);
+editor.on("active_window_changed", ({ active_id }) => {
+    const panel = panels.get(active_id);
     if (panel && panelIsVisible(panel)) render(panel);
 });
-editor.on("active_window_changed", "call_hierarchy_window_changed");
+
+editor.on("widget_event", async event => {
+    const panel = panels.get(event.panel_id);
+    if (!panel) return;
+    if (event.event_type === "cancel") {
+        requests.delete(panel.windowId);
+        panels.delete(panel.windowId);
+        return;
+    }
+    if (event.event_type === "blur") pendingJumps.delete(panel);
+    if (event.event_type === "focus" && event.focus_key === `calls-${panel.direction}`) {
+        const tree = currentTree(panel);
+        if (tree.selected) editor.widgetMutate(panel.windowId, {
+            kind: "setSelectedIndex", widgetKey: event.focus_key, index: branches(tree.root).indexOf(tree.selected),
+        });
+    }
+    if (!panelIsVisible(panel)) return;
+
+    const key = event.widget_key;
+    if (event.event_type === "activate" && (key === "incoming" || key === "outgoing")) {
+        await switchDirection(panel, key);
+        return;
+    }
+    if (event.event_type === "activate" && key === "back") {
+        pendingJumps.delete(panel);
+        panel.picker = null;
+        render(panel);
+        editor.widgetMutate(panel.windowId, { kind: "setFocusKey", widgetKey: `calls-${panel.direction}` });
+        return;
+    }
+    if (key !== treeWidgetKey(panel)) return;
+
+    const { index, via, expanded, key: itemKey } = event.payload;
+    const tree = currentTree(panel);
+    const rows = branches(tree.root);
+    if (event.event_type === "expand" && !panel.picker) {
+        pendingJumps.delete(panel);
+        const branch = rows.find(branch => branchKey(branch) === itemKey);
+        if (!branch) return;
+        if (expanded === true) await expand(panel, branch);
+        else {
+            branch.expanded = false;
+            if (tree.selected && tree.selected !== branch) {
+                for (let node = tree.selected.parent; node; node = node.parent) {
+                    if (node !== branch) continue;
+                    tree.selected = branch;
+                    break;
+                }
+            }
+            render(panel);
+        }
+        return;
+    }
+
+    if (typeof index !== "number" || (event.event_type !== "select" && event.event_type !== "activate")) return;
+    pendingJumps.delete(panel);
+    if (panel.picker) {
+        if (!panel.picker.sites[index]) return;
+        panel.picker.selected = index;
+    } else {
+        const branch = rows.find(branch => branchKey(branch) === itemKey);
+        if (!branch) return;
+        tree.selected = branch;
+    }
+    render(panel, "selection");
+    if (event.event_type === "activate" || via === "click") await openSelection(panel);
+});
 
 registerHandler("call_hierarchy_show", async () => {
     const windowId = editor.activeWindow();
@@ -428,33 +396,12 @@ registerHandler("call_hierarchy_show", async () => {
         await loadTree(buffer.language, "incoming", trees.incoming);
         if (!isSourceCurrent()) return;
 
-        let panel = panels.get(windowId);
-        if (panel && !editor.listSplits().some(split => split.splitId === panel?.splitId)) {
-            panels.delete(windowId);
-            editor.closeBuffer(panel.bufferId);
-            panel = undefined;
-        }
-        if (!panel) {
-            const created = await editor.createVirtualBufferInSplit({
-                name: panelName, mode, direction: "horizontal", ratio: 0.65,
-                readOnly: true, editingDisabled: true, showLineNumbers: false,
-                showCursors: false, lineWrap: false,
-            });
-            if (!isCurrent() || created.splitId === null) {
-                editor.closeBuffer(created.bufferId);
-                if (created.splitId !== null) editor.closeSplit(created.splitId);
-                return;
-            }
-            panel = {
-                bufferId: created.bufferId, splitId: created.splitId,
-                windowId, sourceSplitId, language: buffer.language, direction: "incoming", trees, picker: null,
-            };
-        }
-        panel = { ...panel, sourceSplitId, language: buffer.language, direction: "incoming", trees, picker: null };
+        const mounted = panels.has(windowId);
+        const panel: Panel = { windowId, sourceSplitId, language: buffer.language, direction: "incoming", trees, picker: null };
         panels.set(windowId, panel);
-        editor.setSplitBuffer(panel.splitId, panel.bufferId);
-        render(panel);
-        editor.focusSplit(panel.splitId);
+        render(panel, mounted ? "structure" : "mount");
+        editor.floatingPanelControl(windowId, "focus", 0);
+        editor.widgetMutate(windowId, { kind: "setFocusKey", widgetKey: "calls-incoming" });
     } catch (error) {
         if (isSourceCurrent()) editor.setStatus(`Call Hierarchy: ${String(error)}`);
     }

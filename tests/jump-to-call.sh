@@ -13,7 +13,7 @@ destination() {
     row "$1 │     target();"
 }
 capture() {
-    if [[ -n ${HIERARCHY_ARTIFACT_DIR:-} ]]; then browser screenshot "$HIERARCHY_ARTIFACT_DIR/4-$1.png"; fi
+    if [[ -n ${HIERARCHY_ARTIFACT_DIR:-} ]]; then browser screenshot "$HIERARCHY_ARTIFACT_DIR/7-$1.png"; fi
 }
 
 # Serve native Fresh through ttyd with screenReaderMode=true.
@@ -24,44 +24,40 @@ row '1 │ void target(void) {}'
 row 'Ln 1, Col 7'
 show
 row 'single (caller.c)'
-key ArrowDown
-row '* > single (caller.c)'
 key Enter
 destination 3
 row 'single (caller.c)'
 capture keyboard-single
 
-wait_for "$terminal_rows.filter(r => r.textContent.includes('triple (caller.c)')).length === 1"
-row 'triple (caller.c) (3 sites)'
-click_row 'triple (caller.c)' 2
-row '* v triple (caller.c) (3 sites)'
+wait_for "$terminal_rows.filter(r => r.textContent.includes('triple (3 sites) (caller.c)')).length === 1"
+row 'triple (3 sites) (caller.c)'
+click_label '▶' 'triple (3 sites) (caller.c)'
+row 'triple (3 sites) (caller.c)'
 row 'outer (caller.c)'
-click_row 'triple (caller.c)' 5
+click_label 'triple' 'triple (3 sites) (caller.c)'
 row 'caller.c:6'
 row 'caller.c:7'
 row 'caller.c:8'
 capture mouse-list
-click_row 'caller.c:7' 5
+click_label 'caller.c:7'
 destination 7
-row '* v triple (caller.c) (3 sites)'
+row 'triple (3 sites) (caller.c)'
 row 'outer (caller.c)'
 capture mouse-jump
 
-# Reopen the same row using Enter and choose a different non-first line.
-click_row 'triple (caller.c)' 0
-row "* v triple (caller.c)"
-key Enter
-row '* caller.c:6'
+# Reopen the chooser, then choose a different non-first line by keyboard.
+click_label 'triple' 'triple (3 sites) (caller.c)'
+row 'caller.c:6'
 key ArrowDown
-row '* caller.c:7'
+row 'caller.c:7'
 key ArrowDown
-row '* caller.c:8'
+row 'caller.c:8'
 key Enter
 destination 8
-row '* v triple (caller.c)'
+row 'triple (3 sites) (caller.c)'
 row 'outer (caller.c)'
 capture keyboard-jump
 
-click_row 'single (caller.c)' 5
+click_label 'single' 'single (caller.c)'
 destination 3
-row '* > single (caller.c)'
+row 'single (caller.c)'
