@@ -43,3 +43,12 @@ open_hierarchy_menu() {
     row 'Show Call Hierarchy'
     click_label 'Show Call Hierarchy'
 }
+
+wait_for_gate() {
+    local attempt
+    for ((attempt=0; attempt<100; attempt++)); do
+        [[ ! -e "$1" ]] || return 0
+        sleep .1
+    done
+    return 1
+}

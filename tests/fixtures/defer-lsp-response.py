@@ -1,4 +1,4 @@
-"""Pause the first fixture's real clangd document-symbol response on demand."""
+"""Hold a real clangd response for the requested method and source file."""
 import pathlib
 import runpy
 import subprocess
@@ -6,14 +6,14 @@ import sys
 import threading
 import time
 
-framing = runpy.run_path(str(pathlib.Path(__file__).parent.parent / "directions" / "no-outgoing.py"))
+framing = runpy.run_path(str(pathlib.Path(__file__).parent / "directions" / "no-outgoing.py"))
 read_message = framing["read_message"]
 write_message = framing["write_message"]
 
 
 def main():
-    gate = sys.argv[1]
-    with subprocess.Popen(sys.argv[2:], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as server:
+    gate, method, source = sys.argv[1:4]
+    with subprocess.Popen(sys.argv[4:], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as server:
         stdout_lock = threading.Lock()
         held_ids = set()
 
@@ -42,9 +42,9 @@ def main():
         relay.start()
         try:
             while (message := read_message(sys.stdin.buffer)) is not None:
-                if message.get("method") == "textDocument/documentSymbol":
+                if message.get("method") == method:
                     uri = message["params"]["textDocument"]["uri"]
-                    if uri.endswith(("/first.c", "/first.cpp")):
+                    if uri.endswith("/" + source):
                         held_ids.add(message["id"])
                 write_message(server.stdin, message)
         finally:

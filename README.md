@@ -32,3 +32,9 @@ the current file’s functions, types, and members in Language Sidebar.
 Use Up and Down to select a symbol, and Right or Left to expand or
 collapse its members. Press Enter or click the symbol to jump to its
 declaration. The Outline updates when you switch source files.
+
+Click the **Call Hierarchy** and **Outline** tabs to switch views.
+From the command palette or **Go** menu, use **Focus Call Hierarchy**
+to return to the existing tree and **Show Outline** to view the current
+file. Switching tabs keeps your file and cursor in place. **Show Call
+Hierarchy** starts a new tree from the function at the cursor.

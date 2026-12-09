@@ -27,13 +27,6 @@ capture() {
         browser screenshot "$HIERARCHY_ARTIFACT_DIR/8-$language-$1.png"
     fi
 }
-gate_file() {
-    for ((attempt=0; attempt<100; attempt++)); do
-        [[ ! -e "$gate.$1" ]] || return 0
-        sleep .1
-    done
-    return 1
-}
 outline_row() {
     wait_for "$terminal_rows.some(r => r.textContent.split('│')[1]?.trim().includes('$1'))"
 }
@@ -52,12 +45,12 @@ row 'Language Sidebar'
 
 if [[ -n $gate ]]; then
     row 'Loading document symbols…'
-    gate_file held
+    wait_for_gate "$gate.held"
     click_label "$second" "$second ×"
     row "Outline for $second"
     outline_row "$replacement"
     touch "$gate.release"
-    gate_file sent
+    wait_for_gate "$gate.sent"
     # Allow the released response to cross the Fresh plugin bridge.
     browser wait 500 >/dev/null
     row "Outline for $second"

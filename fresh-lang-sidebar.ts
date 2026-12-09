@@ -74,10 +74,27 @@ type SidebarView = "calls" | "outline";
 const sidebarViews = new Map<number, SidebarView>();
 const outlines = new Map<number, Outline>();
 
-function showSidebar(windowId: number, view: SidebarView, spec: WidgetSpec) {
-    const mounted = sidebarViews.has(windowId);
+function showSidebar(windowId: number, view: SidebarView, children: WidgetSpec[]) {
+    const previous = sidebarViews.get(windowId);
+    if (previous && previous !== view) {
+        const owner = previous === "calls" ? panels.get(windowId) : outlines.get(windowId);
+        if (owner) pendingJumps.delete(owner);
+    }
+
+    const tab = (tabView: SidebarView, label: string): WidgetSpec => ({
+        ...button(`view-${tabView}`, markSelection(label, view === tabView)),
+        // Keep Fresh's native focus cycle on the direction controls and tree.
+        // The command palette provides keyboard access to both views.
+        focusable: false,
+        intent: view === tabView ? "primary" : "normal",
+    });
+    const tabs: WidgetSpec = {
+        kind: "row", wrap: true, justifyEnd: false,
+        children: [tab("calls", "Call Hierarchy"), tab("outline", "Outline")],
+    };
+    const spec: WidgetSpec = { kind: "col", children: [tabs, ...children] };
     sidebarViews.set(windowId, view);
-    if (mounted) editor.updateFloatingWidget(windowId, spec);
+    if (previous) editor.updateFloatingWidget(windowId, spec);
     else editor.mountSidebarSection(windowId, spec, "Language Sidebar", 14, { scope: { window: windowId } });
 }
 
@@ -188,7 +205,7 @@ function branchKey(branch: Branch) {
     return key;
 }
 
-function button(key: string, label: string): WidgetSpec {
+function button(key: string, label: string): Extract<WidgetSpec, { kind: "button" }> {
     return { kind: "button", key, label, focused: false, intent: "normal", disabled: false,
         focusable: true, bare: false, fullWidth: false };
 }
@@ -239,7 +256,7 @@ function render(panel: Panel, update: "structure" | "selection" = "structure") {
         children.push({ kind: "label", text: status, labelWidth: 0, wrap: true, elide: "none" });
     }
 
-    showSidebar(panel.windowId, "calls", { kind: "col", children });
+    showSidebar(panel.windowId, "calls", children);
     if (nodes.length > 0 && update !== "selection") {
         editor.widgetMutate(panel.windowId, { kind: "setExpandedKeys", widgetKey: treeKey, keys: expanded });
         editor.widgetMutate(panel.windowId, { kind: "setSelectedIndex", widgetKey: treeKey, index: selected });
@@ -358,6 +375,17 @@ editor.on("widget_event", async event => {
     if (event.event_type === "cancel") {
         forgetSidebar(windowId);
         return;
+    }
+    if (windowId === editor.activeWindow() && event.event_type === "activate") {
+        if (event.widget_key === "view-calls") {
+            focusCallHierarchy(windowId);
+            return;
+        }
+        if (event.widget_key === "view-outline") {
+            requests.delete(windowId);
+            if (sidebarViews.get(windowId) !== "outline") await showOutline(windowId);
+            return;
+        }
     }
     if (sidebarViews.get(windowId) === "outline") {
         await handleOutlineEvent(windowId, event);
@@ -480,6 +508,26 @@ editor.addMenuItem({
     after: "command_palette",
 });
 
+function focusCallHierarchy(windowId: number) {
+    requests.delete(windowId);
+    const panel = panels.get(windowId);
+    if (panel) render(panel);
+    else showSidebar(windowId, "calls", [{
+        kind: "label", text: "Run Show Call Hierarchy on a function to see its calls.",
+        labelWidth: 0, wrap: true, elide: "none",
+    }]);
+
+    editor.floatingPanelControl(windowId, "focus", 0);
+    if (panel && (panel.picker || currentTree(panel).root.children?.length)) {
+        editor.widgetMutate(windowId, { kind: "setFocusKey", widgetKey: treeWidgetKey(panel) });
+    }
+}
+
+registerHandler("call_hierarchy_focus", () => focusCallHierarchy(editor.activeWindow()));
+editor.registerCommand("Focus Call Hierarchy", "Return to the existing call hierarchy", "call_hierarchy_focus", null);
+editor.addMenuItem({ menu: "Go", label: "Focus Call Hierarchy", action: "call_hierarchy_focus", after: "call_hierarchy_show" });
+
+
 function comparePositions(a: CallPosition, b: CallPosition) {
     return a.line - b.line || a.character - b.character;
 }
@@ -550,7 +598,7 @@ function renderOutline(outline: Outline, update: "structure" | "selection" = "st
     } else {
         children.push({ kind: "label", text: outline.status, labelWidth: 0, wrap: true, elide: "none" });
     }
-    showSidebar(outline.windowId, "outline", { kind: "col", children });
+    showSidebar(outline.windowId, "outline", children);
     if (outline.rows.length && update === "structure") {
         editor.widgetMutate(outline.windowId, { kind: "setExpandedKeys", widgetKey: outline.treeKey, keys: [...outline.expanded] });
         editor.widgetMutate(outline.windowId, { kind: "setSelectedIndex", widgetKey: outline.treeKey, index: outline.selected });
@@ -626,10 +674,11 @@ editor.on("active_buffer_changed", ({ window_id, buffer_id }) => {
     if (sidebarViews.get(window_id) === "outline") return loadOutline(window_id, buffer_id, false);
 });
 
-registerHandler("outline_show", () => {
-    const windowId = editor.activeWindow();
+function showOutline(windowId: number) {
     requests.delete(windowId);
     return loadOutline(windowId, editor.getActiveBufferId(), true);
-});
+}
+
+registerHandler("outline_show", () => showOutline(editor.activeWindow()));
 editor.registerCommand("Show Outline", "Show the current source file’s document symbols", "outline_show", null);
-editor.addMenuItem({ menu: "Go", label: "Show Outline", action: "outline_show", after: "call_hierarchy_show" });
+editor.addMenuItem({ menu: "Go", label: "Show Outline", action: "outline_show", after: "call_hierarchy_focus" });
