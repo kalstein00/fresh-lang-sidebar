@@ -12,3 +12,8 @@ startup loading, put it in the Fresh config directory's `plugins/` folder.
 Use Up and Down to select a caller. Use Right and Left to expand or collapse
 it, or click the arrow beside its name. A row marked **[recursive]** repeats
 a function already on that branch. Other branches can still be expanded.
+
+Press Enter on a selected function or click its name to jump to the call
+site. When a row has several sites, choose a file and line number using the
+arrow keys and Enter or click the location. The tree keeps its selection
+and expanded branches while you read the source.

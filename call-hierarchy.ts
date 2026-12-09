@@ -1,16 +1,22 @@
 declare const editor: EditorAPI;
 
+type CallPosition = { line: number; character: number };
+type CallRange = { start: CallPosition; end: CallPosition };
+
 type CallHierarchyItem = {
     name: string;
     uri: string;
-    selectionRange: { start: { line: number; character: number } };
+    selectionRange: CallRange;
     [key: string]: unknown;
 };
 
-type IncomingCall = { from: CallHierarchyItem };
+type IncomingCall = { from: CallHierarchyItem; fromRanges: CallRange[] };
+type CallSite = { uri: string; position: CallPosition };
+type SitePicker = { sites: CallSite[]; selected: number };
 
 type Branch = {
     item: CallHierarchyItem;
+    sites: CallSite[];
     parent: Branch | null;
     depth: number;
     recursive: boolean;
@@ -21,12 +27,14 @@ type Panel = {
     bufferId: number;
     splitId: number;
     windowId: number;
+    sourceSplitId: number;
     language: string;
     root: Branch;
     selected: Branch | null;
+    picker: SitePicker | null;
 };
 
-function makeBranch(item: CallHierarchyItem, parent: Branch | null): Branch {
+function makeBranch(item: CallHierarchyItem, parent: Branch | null, sites: CallSite[] = []): Branch {
     const sameItem = (other: CallHierarchyItem) => {
         // Clangd serializes its stable SymbolID as 16 hex digits in data.
         // Other servers may use data for unrelated request context.
@@ -44,14 +52,18 @@ function makeBranch(item: CallHierarchyItem, parent: Branch | null): Branch {
         recursive = true;
         break;
     }
-    return { item, parent, depth: parent ? parent.depth + 1 : -1, recursive, expanded: false };
+    return { item, sites, parent, depth: parent ? parent.depth + 1 : -1, recursive, expanded: false };
 }
 
 async function incoming(language: string, branch: Branch): Promise<Branch[]> {
     const calls = await editor.sendLspRequest(language, "callHierarchy/incomingCalls", {
         item: branch.item,
     }) as IncomingCall[] | null;
-    return (calls ?? []).map(({ from }) => makeBranch(from, branch));
+    return (calls ?? []).map(({ from, fromRanges }) => {
+        const sites = fromRanges.map(({ start }) => ({ uri: from.uri, position: start }));
+        sites.sort((a, b) => a.position.line - b.position.line || a.position.character - b.position.character);
+        return makeBranch(from, branch, sites);
+    });
 }
 
 function visibleBranches(root: Branch): Branch[] {
@@ -65,6 +77,16 @@ function visibleBranches(root: Branch): Branch[] {
 }
 
 function render(panel: Panel) {
+    if (panel.picker) {
+        const lines = ["[Close]", `[Back] Call sites for ${panel.selected?.item.name}`];
+        for (const [index, site] of panel.picker.sites.entries()) {
+            const file = editor.pathBasename(editor.fileUriToPath(site.uri));
+            lines.push(`${index === panel.picker.selected ? "*" : " "} ${file}:${site.position.line + 1}:${site.position.character + 1}`);
+        }
+        editor.setVirtualBufferContent(panel.bufferId, [{ text: lines.join("\n") + "\n" }]);
+        editor.scrollBufferToLine(panel.bufferId, panel.picker.selected + 2);
+        return;
+    }
     const rows = visibleBranches(panel.root);
     const lines = ["[Close]", `Incoming calls for ${panel.root.item.name}`];
     for (const branch of rows) {
@@ -73,7 +95,8 @@ function render(panel: Panel) {
             ? " " : branch.expanded ? branch.children ? "v" : "~" : ">";
         const file = editor.pathBasename(editor.fileUriToPath(branch.item.uri));
         const label = file ? `${branch.item.name} (${file})` : branch.item.name;
-        lines.push(`${selected} ${"  ".repeat(branch.depth)}${arrow} ${label}${branch.recursive ? " [recursive]" : ""}`);
+        const count = branch.sites.length > 1 ? ` (${branch.sites.length} sites)` : "";
+        lines.push(`${selected} ${"  ".repeat(branch.depth)}${arrow} ${label}${count}${branch.recursive ? " [recursive]" : ""}`);
     }
     if (rows.length === 0) lines.push("No incoming calls.");
     editor.setVirtualBufferContent(panel.bufferId, [{ text: lines.join("\n") + "\n" }]);
@@ -107,9 +130,63 @@ function activePanel() {
     return panel?.bufferId === editor.getActiveBufferId() ? panel : undefined;
 }
 
+const pendingJumps = new WeakMap<Panel, symbol>();
+
+async function jump(panel: Panel, site: CallSite) {
+    const token = Symbol();
+    pendingJumps.set(panel, token);
+    const current = () => pendingJumps.get(panel) === token && activePanel() === panel;
+    try {
+        const path = editor.fileUriToPath(site.uri);
+        const buffer = path ? editor.findBufferByPath(path) : 0;
+        const text = path ? buffer ? await editor.getBufferText(buffer) : editor.readFile(path) : null;
+        if (!current()) return;
+        const sourceSplit = editor.listSplits().find(split => split.splitId === panel.sourceSplitId);
+        let lineStart = 0;
+        for (let line = 0; text && line < site.position.line; line++) {
+            lineStart = text.indexOf("\n", lineStart) + 1;
+            if (lineStart === 0) break;
+        }
+        if (text === null || !sourceSplit || (site.position.line > 0 && lineStart === 0)) {
+            editor.setStatus("Call Hierarchy: the call site is unavailable.");
+            return;
+        }
+
+        // Fresh takes UTF-8 byte offsets. LSP uses UTF-16 code units.
+        const location = lineStart + site.position.character;
+        const column = editor.utf8ByteLength(text.slice(lineStart, location)) + 1;
+        panel.picker = null;
+        render(panel);
+        editor.openFileInSplit(sourceSplit.splitId, path, site.position.line + 1, column);
+    } catch (error) {
+        if (current()) editor.setStatus(`Call Hierarchy: ${String(error)}`);
+    }
+}
+
+async function openSelection(panel: Panel) {
+    if (panel.picker) {
+        await jump(panel, panel.picker.sites[panel.picker.selected]);
+        return;
+    }
+    const sites = panel.selected?.sites;
+    if (!sites?.length) return;
+    if (sites.length === 1) {
+        await jump(panel, sites[0]);
+    } else {
+        panel.picker = { sites, selected: 0 };
+        render(panel);
+    }
+}
+
 function select(offset: number) {
     const panel = activePanel();
     if (!panel) return;
+    pendingJumps.delete(panel);
+    if (panel.picker) {
+        panel.picker.selected = Math.max(0, Math.min(panel.picker.sites.length - 1, panel.picker.selected + offset));
+        render(panel);
+        return;
+    }
     const rows = visibleBranches(panel.root);
     const index = panel.selected ? rows.indexOf(panel.selected) + offset : offset > 0 ? 0 : rows.length - 1;
     panel.selected = rows[Math.max(0, Math.min(rows.length - 1, index))] ?? null;
@@ -141,14 +218,27 @@ function closePanel(bufferId: number) {
 registerHandler("call_hierarchy_close", () => closePanel(editor.getActiveBufferId()));
 registerHandler("call_hierarchy_up", () => select(-1));
 registerHandler("call_hierarchy_down", () => select(1));
+registerHandler("call_hierarchy_open_location", async () => {
+    const panel = activePanel();
+    if (panel) await openSelection(panel);
+});
 registerHandler("call_hierarchy_expand", async () => {
     const panel = activePanel();
-    if (panel?.selected) await expand(panel, panel.selected);
+    if (panel?.selected && !panel.picker) {
+        pendingJumps.delete(panel);
+        await expand(panel, panel.selected);
+    }
 });
 registerHandler("call_hierarchy_collapse", () => {
     const panel = activePanel();
     const branch = panel?.selected;
     if (!panel || !branch) return;
+    pendingJumps.delete(panel);
+    if (panel.picker) {
+        panel.picker = null;
+        render(panel);
+        return;
+    }
     if (branch.expanded) {
         collapse(panel, branch);
     } else if (branch.parent && branch.parent !== panel.root) {
@@ -157,7 +247,7 @@ registerHandler("call_hierarchy_collapse", () => {
     }
 });
 editor.defineMode(mode, [
-    ["Escape", "call_hierarchy_close"],
+    ["Escape", "call_hierarchy_close"], ["Enter", "call_hierarchy_open_location"],
     ["Up", "call_hierarchy_up"], ["Down", "call_hierarchy_down"],
     ["Right", "call_hierarchy_expand"], ["Left", "call_hierarchy_collapse"],
 ], true);
@@ -166,17 +256,35 @@ registerHandler("call_hierarchy_click", async (event: MouseClickHookArgs) => {
     const panel = panels.get(editor.activeWindow());
     if (!panel || event.buffer_id !== panel.bufferId || event.button !== "left" ||
         event.buffer_row === null || event.buffer_col === null) return;
+    pendingJumps.delete(panel);
     if (event.buffer_row === 0 && event.buffer_col < 7) {
         closePanel(panel.bufferId);
+        return;
+    }
+    if (panel.picker) {
+        if (event.buffer_row === 1 && event.buffer_col < 6) {
+            panel.picker = null;
+            render(panel);
+        } else {
+            const site = panel.picker.sites[event.buffer_row - 2];
+            if (site) await jump(panel, site);
+        }
         return;
     }
     const branch = visibleBranches(panel.root)[event.buffer_row - 2];
     if (!branch) return;
     panel.selected = branch;
     render(panel);
-    if (event.buffer_col !== 2 + branch.depth * 2) return;
-    if (branch.expanded) collapse(panel, branch);
-    else await expand(panel, branch);
+    const arrowColumn = 2 + branch.depth * 2;
+    if (event.buffer_col === arrowColumn) {
+        if (branch.expanded) collapse(panel, branch);
+        else await expand(panel, branch);
+    } else {
+        const nameColumn = arrowColumn + 2;
+        if (event.buffer_col >= nameColumn && event.buffer_col < nameColumn + editor.utf8ByteLength(branch.item.name)) {
+            await openSelection(panel);
+        }
+    }
 });
 editor.on("mouse_click", "call_hierarchy_click");
 
@@ -195,6 +303,7 @@ registerHandler("call_hierarchy_show", async () => {
     const request = Symbol();
     requests.set(windowId, request);
     const bufferId = editor.getActiveBufferId();
+    const sourceSplitId = editor.getActiveSplitId();
     const isCurrent = () => requests.get(windowId) === request && editor.activeWindow() === windowId;
     const isSourceCurrent = () => isCurrent() && editor.getActiveBufferId() === bufferId;
     const buffer = editor.getBufferInfo(bufferId);
@@ -247,10 +356,10 @@ registerHandler("call_hierarchy_show", async () => {
             }
             panel = {
                 bufferId: created.bufferId, splitId: created.splitId,
-                windowId, language: buffer.language, root: rootBranch, selected: null,
+                windowId, sourceSplitId, language: buffer.language, root: rootBranch, selected: null, picker: null,
             };
         }
-        panel = { ...panel, language: buffer.language, root: rootBranch, selected: null };
+        panel = { ...panel, sourceSplitId, language: buffer.language, root: rootBranch, selected: null, picker: null };
         panels.set(windowId, panel);
         editor.setSplitBuffer(panel.splitId, panel.bufferId);
         render(panel);
