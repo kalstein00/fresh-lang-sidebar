@@ -1,7 +1,8 @@
 #requires -Version 7.3
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [string] $HerdrAppHome
+    [string] $HerdrAppHome,
+    [string] $CommandDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,10 +21,26 @@ $HerdrAppHome = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFro
 $programsPath = Join-Path $HerdrAppHome 'programs.json'
 $assetSubdirectory = 'custom/fresh'
 $assetDirectory = Join-Path $HerdrAppHome $assetSubdirectory
+$launcherPath = Join-Path $assetDirectory 'Start-Fresh.ps1'
 $iconPath = "$assetSubdirectory/fresh.svg"
 
-if (-not $PSCmdlet.ShouldProcess($HerdrAppHome, 'Install the Fresh SVG and launcher and register Fresh in programs.json')) {
+$installAppAssets = $PSCmdlet.ShouldProcess($HerdrAppHome, 'Install the Fresh SVG and launcher and register Fresh in programs.json')
+if ($CommandDirectory) {
+    $CommandDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CommandDirectory)
+    $commandPath = Join-Path $CommandDirectory 'hfresh.ps1'
+    $installCommand = $PSCmdlet.ShouldProcess($commandPath, 'Install the hfresh command')
+}
+if (-not $installAppAssets -or ($CommandDirectory -and -not $installCommand)) {
     return
+}
+
+$existingCommand = $null
+if ($CommandDirectory -and [IO.File]::Exists($commandPath)) {
+    $existingCommand = [IO.File]::ReadAllText($commandPath)
+    $header = ($existingCommand -split '\r?\n', 3)[0..1]
+    if ($header -cnotcontains '# Fresh for Herdr launcher') {
+        throw "'$commandPath' is already in use by another script."
+    }
 }
 
 $hasProgramsFile = [IO.File]::Exists($programsPath)
@@ -108,4 +125,41 @@ if ($settingsChanged) {
     }
 }
 
-Write-Output "Fresh for Herdr launcher: $(Join-Path $assetDirectory 'Start-Fresh.ps1')"
+Write-Output "Fresh for Herdr launcher: $launcherPath"
+if ($CommandDirectory) {
+    if ($null -ne $existingCommand -and
+        -not [string]::Equals([IO.File]::ReadAllText($commandPath), $existingCommand, [StringComparison]::Ordinal)) {
+        throw "'$commandPath' changed during installation."
+    }
+
+    if (-not [string]::Equals([IO.File]::ReadAllText($launcherPath), $existingCommand, [StringComparison]::Ordinal)) {
+        [IO.Directory]::CreateDirectory($CommandDirectory) | Out-Null
+        $commandInstallId = [guid]::NewGuid()
+        $pendingCommandPath = Join-Path $CommandDirectory ".hfresh-${commandInstallId}.tmp"
+        $savedCommandPath = Join-Path $CommandDirectory ".hfresh-${commandInstallId}.bak"
+        try {
+            [IO.File]::Copy($launcherPath, $pendingCommandPath)
+            if ($null -ne $existingCommand) {
+                # Verify the file actually moved aside before publishing its replacement.
+                [IO.File]::Move($commandPath, $savedCommandPath)
+                if (-not [string]::Equals([IO.File]::ReadAllText($savedCommandPath), $existingCommand, [StringComparison]::Ordinal)) {
+                    throw "'$commandPath' changed during installation."
+                }
+            }
+            [IO.File]::Move($pendingCommandPath, $commandPath)
+        } catch {
+            if ([IO.File]::Exists($savedCommandPath)) {
+                try {
+                    [IO.File]::Move($savedCommandPath, $commandPath)
+                } catch {
+                    throw "Could not restore '$commandPath'. The previous file is preserved at '$savedCommandPath'."
+                }
+            }
+            throw
+        } finally {
+            [IO.File]::Delete($pendingCommandPath)
+        }
+        [IO.File]::Delete($savedCommandPath)
+    }
+    Write-Output "hfresh command: $commandPath"
+}

@@ -1,4 +1,5 @@
 #requires -Version 7.3
+# Fresh for Herdr launcher
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandArgumentPassing = 'Standard'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -8,6 +9,11 @@ if (-not $fresh) {
     throw 'Fresh is not on PATH. Install the Fresh terminal editor on the host running this terminal.'
 }
 
+$freshArguments = $args
+if ($freshArguments.Count -eq 0) {
+    $freshArguments = @('.')
+}
+
 $reportStatus = -not [Console]::IsOutputRedirected
 $escape = [char]27
 if ($reportStatus) {
@@ -15,7 +21,7 @@ if ($reportStatus) {
 }
 
 try {
-    & $fresh.Source @args
+    & $fresh.Source @freshArguments
     $freshExitCode = $LASTEXITCODE
 } finally {
     if ($reportStatus) {

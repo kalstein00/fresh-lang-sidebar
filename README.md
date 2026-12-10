@@ -2,10 +2,10 @@
 
 A collection of plugins for the Fresh editor.
 
-## Herdr setup
+## Open Fresh in Herdr
 
-[fresh 환경설정 for herdr](fresh-setup-for-herdr/) registers a Fresh SVG icon
-and installs a launcher for Herdr desktop terminals.
+[Set up the `hfresh` command](fresh-setup-for-herdr/) to open your current
+folder in Fresh from a Herdr terminal and show the Fresh icon in its tab.
 
 ## Plugins
 

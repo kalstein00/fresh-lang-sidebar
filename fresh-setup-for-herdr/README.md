@@ -1,13 +1,13 @@
-# fresh 환경설정 for herdr
+# Herdr 터미널의 현재 폴더를 Fresh로 열기
 
 Herdr 데스크톱 터미널에서 Fresh 전용 SVG 아이콘을 표시합니다. 설치 스크립트는 Herdr 앱 홈의 `programs.json`에 `programs.fresh`를 등록하거나 기존 Fresh 항목의 아이콘을 갱신합니다. 실행 래퍼는 Fresh를 열 때 OSC 7501로 `app=fresh`를 보내고, Fresh가 종료되면 상태를 해제합니다.
 
 ## 설치
 
-PowerShell 7.3 이상과 Herdr 데스크톱 앱이 필요합니다. Fresh 터미널 편집기는 실행할 호스트의 `PATH`에 있어야 합니다.
+PowerShell 7.3 이상과 Herdr 데스크톱 앱이 필요합니다. Fresh 터미널 편집기는 실행할 호스트의 `PATH`에 있어야 합니다. `hfresh` 명령도 설치하려면 Herdr 터미널의 `PATH`에 있는 사용자 디렉터리를 `-CommandDirectory`에 지정합니다.
 
 ```powershell
-./fresh-setup-for-herdr/Install-FreshForHerdr.ps1
+./fresh-setup-for-herdr/Install-FreshForHerdr.ps1 -CommandDirectory "$HOME/.local/bin"
 ```
 
 설치 위치는 `-HerdrAppHome`, `HERDR_APP_HOME`, `XDG_CONFIG_HOME/herdr-app`, `~/.config/herdr-app` 순으로 결정됩니다. 먼저 적용 대상을 확인하려면 `-WhatIf`를 붙여 실행하세요. 기존 `programs.json`을 수정할 때 원본을 같은 디렉터리에 `.bak` 파일로 남깁니다.
@@ -16,12 +16,15 @@ PowerShell 7.3 이상과 Herdr 데스크톱 앱이 필요합니다. Fresh 터미
 
 ## 실행
 
-Herdr 터미널에서 설치 스크립트가 출력한 `Start-Fresh.ps1` 경로를 사용합니다. 기본 설치 경로에서 현재 프로젝트를 여는 예시입니다.
+설치 후 Herdr의 PowerShell 터미널에서 `Get-Command hfresh`를 실행해 설치 스크립트가 출력한 `hfresh.ps1` 경로가 선택되는지 확인합니다. 경로가 다르면 `Get-Command hfresh -All`로 같은 이름의 명령과 실행 우선순위를 확인할 수 있습니다.
+
+Herdr의 PowerShell 터미널에서 `hfresh`를 실행하면 현재 폴더를 엽니다.
 
 ```powershell
-pwsh -NoProfile -File "$HOME/.config/herdr-app/custom/fresh/Start-Fresh.ps1" .
+hfresh
+hfresh README.md:10
 ```
 
-프로젝트 경로, 파일명, Fresh 옵션은 그대로 넘길 수 있습니다. 예를 들어 `README.md:10`을 넘기면 해당 파일의 10행을 엽니다.
+프로젝트 경로, 파일명, Fresh 옵션은 그대로 넘길 수 있습니다. `-CommandDirectory` 없이 설치했다면 설치 스크립트가 출력한 `Start-Fresh.ps1` 경로로 실행할 수 있습니다.
 
 Herdr의 프로그램 아이콘 설정 형식은 공식 문서에서 확인할 수 있습니다. [Herdr Programs](https://github.com/herdrdev/herdr-app/blob/master/defaults/AGENTS.md#programs-programsjson)
