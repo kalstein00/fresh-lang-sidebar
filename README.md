@@ -2,6 +2,11 @@
 
 A collection of plugins for the Fresh editor.
 
+## Herdr setup
+
+[fresh 환경설정 for herdr](fresh-setup-for-herdr/) registers a Fresh SVG icon
+and installs a launcher for Herdr desktop terminals.
+
 ## Plugins
 
 - [Fresh Language Sidebar](#fresh-language-sidebar) adds Call Hierarchy and Outline views for navigating source code.
