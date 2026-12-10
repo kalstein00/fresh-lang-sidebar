@@ -1,4 +1,12 @@
-# Fresh Language Sidebar
+# fresh-plugins
+
+A collection of plugins for the Fresh editor.
+
+## Plugins
+
+- [Fresh Language Sidebar](#fresh-language-sidebar) adds Call Hierarchy and Outline views for navigating source code.
+
+### Fresh Language Sidebar
 
 Open a C or C++ source file with clangd running in Fresh. Put the cursor on
 a function and run **Show Call Hierarchy** from the command palette
