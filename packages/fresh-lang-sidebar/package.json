@@ -1,0 +1,11 @@
+{
+  "name": "fresh-lang-sidebar",
+  "version": "0.1.0",
+  "description": "Call Hierarchy and Outline views for navigating source code in Fresh.",
+  "type": "plugin",
+  "license": "MIT",
+  "repository": "https://github.com/kalstein00/fresh-plugins",
+  "fresh": {
+    "entry": "fresh-lang-sidebar.ts"
+  }
+}

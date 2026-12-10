@@ -13,14 +13,31 @@ folder in Fresh from a Herdr terminal and show the Fresh icon in its tab.
 
 ### Fresh Language Sidebar
 
+#### Install
+
+In Fresh, open the command palette (`Ctrl+P`) and run **Package: Install from URL**.
+Enter the package URL:
+
+```text
+https://github.com/kalstein00/fresh-plugins#packages/fresh-lang-sidebar
+```
+
+For a local checkout, enter the absolute path to its `packages/fresh-lang-sidebar`
+directory. Fresh loads the installed plugin on startup. On Windows with Fresh
+0.5.10, installing from a local directory can show `Failed to read plugin` with
+a `.staging` path after copying the package. Restart Fresh to activate it.
+Use **Package: Packages** to manage the installation.
+
+If you previously copied `fresh-lang-sidebar.ts` directly into Fresh's `plugins/`
+directory, remove that copy and restart Fresh before installing the package.
+
+#### Use
+
 Open a C or C++ source file with clangd running in Fresh. Put the cursor on
 a function and run **Show Call Hierarchy** from the command palette
 (`Ctrl+P`) or the **Go** menu. Fresh opens **Language Sidebar** below the file explorer. Run the
 command from another function to reuse the section. Press Esc to return
 to the editor or click the section’s **×** to close it.
-
-Load `fresh-lang-sidebar.ts` using **Load Plugin from Buffer** in Fresh. For
-startup loading, put it in the Fresh config directory's `plugins/` folder.
 
 Use Up and Down to select a caller. Use Right and Left to expand or collapse
 it, or click the arrow beside its name. A row marked **[recursive]** repeats
