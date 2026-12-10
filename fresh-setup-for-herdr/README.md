@@ -27,4 +27,20 @@ hfresh README.md:10
 
 프로젝트 경로, 파일명, Fresh 옵션은 그대로 넘길 수 있습니다. `-CommandDirectory` 없이 설치했다면 설치 스크립트가 출력한 `Start-Fresh.ps1` 경로로 실행할 수 있습니다.
 
+## SSH 서버에서 실행
+
+Windows Herdr에는 위의 PowerShell 설치로 아이콘을 등록합니다. Linux 서버에는 [`hfresh.sh`](hfresh.sh)와 [`install-hfresh.sh`](install-hfresh.sh)를 같은 디렉터리에 복사한 뒤, 그 디렉터리에서 설치합니다. 서버에서 `fresh`가 `PATH`에 있어야 합니다.
+
+```sh
+sh ./install-hfresh.sh
+```
+
+설치 위치는 `$HOME/.local/bin/hfresh`입니다. 같은 실행본이 이미 있으면 그대로 사용하며, 다른 파일이 있으면 설치를 중단합니다. 설치 후 `command -v hfresh`로 이 경로가 선택되는지 확인합니다. `$HOME/.local/bin`이 `PATH`에 없거나 다른 명령이 먼저 잡히면 `"$HOME/.local/bin/hfresh"`로 실행할 수 있습니다.
+
+1. Herdr의 SSH 터미널에서 편집할 디렉터리로 이동해 `hfresh`를 실행합니다.
+2. Windows Herdr의 기본 사이드바에서 **Idle** 그룹이 접혀 있으면 클릭해 펼칩니다. Fresh 아이콘이 있는 행을 확인합니다.
+3. Fresh를 종료하면 해당 행이 사라지는지 확인합니다.
+
+tmux 안의 상태 전달에는 별도 패스스루 구성이 필요하므로, 먼저 tmux 밖의 SSH 셸에서 확인하세요. **Open Fresh** 웹 탭은 이 터미널 런처를 사용하지 않습니다.
+
 Herdr의 프로그램 아이콘 설정 형식은 공식 문서에서 확인할 수 있습니다. [Herdr Programs](https://github.com/herdrdev/herdr-app/blob/master/defaults/AGENTS.md#programs-programsjson)
